@@ -1,0 +1,172 @@
+name: Telegram login (two-step)
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: "Step: send_code or sign_in"
+        required: true
+        type: choice
+        options:
+          - send_code
+          - sign_in
+      phone:
+        description: "Telegram phone number with country code"
+        required: true
+      code:
+        description: "Login code from Telegram (sign_in step only)"
+        required: false
+jobs:
+  login:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install tg-signer
+        run: pip install -U tg-signer cryptography
+      - name: Send login code
+        if: inputs.step == 'send_code'
+        env:
+          TG_PHONE: ${{ inputs.phone }}
+        run: |
+          python3 - << 'PY'
+          import asyncio
+          import json
+          import os
+
+          from tg_signer.core import get_client
+
+
+          async def main():
+              phone = os.environ["TG_PHONE"]
+              client = get_client("login", in_memory=True)
+              await client.connect()
+              try:
+                  sent = await client.send_code(phone)
+                  with open("login-state.json", "w") as fp:
+                      json.dump(
+                          {"phone": phone, "phone_code_hash": sent.phone_code_hash},
+                          fp,
+                      )
+              finally:
+                  await client.disconnect()
+              print("CODE_SENT")
+
+
+          asyncio.run(main())
+          PY
+      - name: Upload login state
+        if: inputs.step == 'send_code'
+        uses: actions/upload-artifact@v4
+        with:
+          name: login-state
+          path: login-state.json
+          retention-days: 1
+      - name: Download login state
+        if: inputs.step == 'sign_in'
+        uses: actions/download-artifact@v4
+        with:
+          name: login-state
+          path: login-state
+      - name: Sign in and save encrypted session
+        if: inputs.step == 'sign_in'
+        env:
+          TG_PHONE: ${{ inputs.phone }}
+          TG_CODE: ${{ inputs.code }}
+        run: |
+          echo "::add-mask::$TG_CODE"
+          python3 - << 'PY'
+          import asyncio
+          import base64
+          import json
+          import os
+          import sys
+
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import padding
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pyrogram import errors
+          from tg_signer.core import get_client
+
+          RSA_PUBLIC_KEY = """-----BEGIN PUBLIC KEY-----
+          MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs/9DQNr6GLfXCqs/y41s
+          z+gu0vWxkDODkOMp++3mXwV+neRbJbq+1UW7GI+VbgF3dTnizJiVasSMckeRU2yT
+          Q2uw5ZoBZewPRsDfZRtDjrZ5a7nDqiDwpgCaeVTvJPHY3eZ/4p0vpf6p1n3fK+eH
+          pGFUxEIa/5T00KitHwQBbOTgoGwigK77Z1+kCPLkLjMZaWwmEC4L0mvYzuzZXfjE
+          Mw31Ov4C9Z5ukfJkqPDJxhQMdMA2pMgDekQKzhRB4qi86zVtrJstLoHUqNT0yq1P
+          BTi07W4/TbloTOXntRVujGPsxTz7+sKJGtum1Y+Jhz/UmKh8KkQM8vJdHCwCgcty
+          VwIDAQAB
+          -----END PUBLIC KEY-----"""
+
+
+          def encrypt_session(session_string: str) -> dict:
+              # Hybrid encryption: the session string is longer than a single
+              # RSA-OAEP block, so encrypt the data with a fresh AES-256-GCM
+              # key and encrypt only that key with RSA-OAEP (SHA-256).
+              aes_key = AESGCM.generate_key(bit_length=256)
+              aesgcm = AESGCM(aes_key)
+              nonce = os.urandom(12)
+              ciphertext = aesgcm.encrypt(nonce, session_string.encode(), None)
+              public_key = serialization.load_pem_public_key(
+                  RSA_PUBLIC_KEY.encode()
+              )
+              encrypted_key = public_key.encrypt(
+                  aes_key,
+                  padding.OAEP(
+                      mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                      algorithm=hashes.SHA256(),
+                      label=None,
+                  ),
+              )
+              return {
+                  "k": base64.b64encode(encrypted_key).decode(),
+                  "n": base64.b64encode(nonce).decode(),
+                  "c": base64.b64encode(ciphertext).decode(),
+              }
+
+
+          async def main():
+              phone = os.environ["TG_PHONE"]
+              code = os.environ["TG_CODE"]
+              if not code:
+                  print("ERROR: code is required for the sign_in step", file=sys.stderr)
+                  sys.exit(1)
+              with open("login-state/login-state.json") as fp:
+                  state = json.load(fp)
+              if state.get("phone") != phone:
+                  print(
+                      "ERROR: phone does not match the phone used in send_code",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              client = get_client("login", in_memory=True)
+              await client.connect()
+              try:
+                  try:
+                      await client.sign_in(phone, state["phone_code_hash"], code)
+                  except errors.SessionPasswordNeeded:
+                      print(
+                          "ERROR: two-step verification (2FA) is enabled on this "
+                          "account; sign-in cannot continue without the 2FA "
+                          "password, which is not collected here",
+                          file=sys.stderr,
+                      )
+                      sys.exit(1)
+                  session_string = await client.export_session_string()
+              finally:
+                  await client.disconnect()
+              with open("session-encrypted.b64", "w") as fp:
+                  json.dump(encrypt_session(session_string), fp)
+              print("SESSION_SAVED_ENCRYPTED")
+
+
+          asyncio.run(main())
+          PY
+      - name: Upload encrypted session
+        if: inputs.step == 'sign_in'
+        uses: actions/upload-artifact@v4
+        with:
+          name: session-encrypted
+          path: session-encrypted.b64
+          retention-days: 1
