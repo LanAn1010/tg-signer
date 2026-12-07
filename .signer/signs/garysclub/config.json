@@ -1,0 +1,18 @@
+{
+  "_version": 3,
+  "chats": [
+    {
+      "chat_id": "@garysclubsubbot",
+      "name": "garysclub",
+      "actions": [
+        {
+          "action": 1,
+          "text": "/checkin"
+        }
+      ]
+    }
+  ],
+  "sign_at": "05:20:00",
+  "random_seconds": 600,
+  "sign_interval": 1
+}
