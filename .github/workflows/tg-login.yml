@@ -76,8 +76,10 @@ jobs:
         env:
           TG_PHONE: ${{ inputs.phone }}
           TG_CODE: ${{ inputs.code }}
+          TG_2FA_PASSWORD: ${{ secrets.TG_2FA_PASSWORD }}
         run: |
           echo "::add-mask::$TG_CODE"
+          echo "::add-mask::$TG_2FA_PASSWORD"
           python3 - << 'PY'
           import asyncio
           import base64
@@ -148,10 +150,13 @@ jobs:
                   try:
                       await client.sign_in(phone, state["phone_code_hash"], code)
                   except errors.SessionPasswordNeeded:
-                      with open("signin-error.txt", "w") as ef:
-                          ef.write("ERROR: 2FA_ENABLED\n")
-                      print("ERROR: 2FA_ENABLED", file=sys.stderr)
-                      sys.exit(1)
+                      pw = os.environ.get("TG_2FA_PASSWORD", "")
+                      if not pw:
+                          with open("signin-error.txt", "w") as ef:
+                              ef.write("ERROR: 2FA_ENABLED_NO_PASSWORD\n")
+                          print("ERROR: 2FA_ENABLED_NO_PASSWORD", file=sys.stderr)
+                          sys.exit(1)
+                      await client.check_password(pw)
                   except Exception as e:
                       with open("signin-error.txt", "w") as ef:
                           ef.write(f"ERROR: {type(e).__name__}: {e}\n")
