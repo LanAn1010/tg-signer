@@ -40,7 +40,7 @@ jobs:
 
           async def main():
               phone = os.environ["TG_PHONE"]
-              client = get_client("login", in_memory=True)
+              client = get_client("login")
               await client.connect()
               try:
                   sent = await client.send_code(phone)
@@ -63,12 +63,27 @@ jobs:
           name: login-state
           path: login-state.json
           retention-days: 1
+      - name: Upload login session
+        if: inputs.step == 'send_code'
+        uses: actions/upload-artifact@v4
+        with:
+          name: login-session
+          path: login.session
+          retention-days: 1
       - name: Download login state
         if: inputs.step == 'sign_in'
         uses: actions/download-artifact@v4
         with:
           name: login-state
           path: login-state
+          run-id: 47751796090
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download login session
+        if: inputs.step == 'sign_in'
+        uses: actions/download-artifact@v4
+        with:
+          name: login-session
+          path: .
           run-id: 47751796090
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Sign in and save encrypted session
@@ -144,7 +159,7 @@ jobs:
                       file=sys.stderr,
                   )
                   sys.exit(1)
-              client = get_client("login", in_memory=True)
+              client = get_client("login")
               await client.connect()
               try:
                   try:
@@ -156,7 +171,13 @@ jobs:
                               ef.write("ERROR: 2FA_ENABLED_NO_PASSWORD\n")
                           print("ERROR: 2FA_ENABLED_NO_PASSWORD", file=sys.stderr)
                           sys.exit(1)
-                      await client.check_password(pw)
+                      try:
+                          await client.check_password(pw)
+                      except Exception as e2:
+                          with open("signin-error.txt", "w") as ef:
+                              ef.write(f"ERROR: 2FA_PASSWORD: {type(e2).__name__}: {e2}\n")
+                          print(f"ERROR: 2FA_PASSWORD: {type(e2).__name__}: {e2}", file=sys.stderr)
+                          sys.exit(1)
                   except Exception as e:
                       with open("signin-error.txt", "w") as ef:
                           ef.write(f"ERROR: {type(e).__name__}: {e}\n")
