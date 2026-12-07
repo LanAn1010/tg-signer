@@ -148,12 +148,14 @@ jobs:
                   try:
                       await client.sign_in(phone, state["phone_code_hash"], code)
                   except errors.SessionPasswordNeeded:
-                      print(
-                          "ERROR: two-step verification (2FA) is enabled on this "
-                          "account; sign-in cannot continue without the 2FA "
-                          "password, which is not collected here",
-                          file=sys.stderr,
-                      )
+                      with open("signin-error.txt", "w") as ef:
+                          ef.write("ERROR: 2FA_ENABLED\n")
+                      print("ERROR: 2FA_ENABLED", file=sys.stderr)
+                      sys.exit(1)
+                  except Exception as e:
+                      with open("signin-error.txt", "w") as ef:
+                          ef.write(f"ERROR: {type(e).__name__}: {e}\n")
+                      print(f"ERROR: {type(e).__name__}: {e}", file=sys.stderr)
                       sys.exit(1)
                   session_string = await client.export_session_string()
               finally:
@@ -165,6 +167,13 @@ jobs:
 
           asyncio.run(main())
           PY
+      - name: Upload sign-in error
+        if: failure() && inputs.step == 'sign_in'
+        uses: actions/upload-artifact@v4
+        with:
+          name: signin-error
+          path: signin-error.txt
+          retention-days: 1
       - name: Upload encrypted session
         if: inputs.step == 'sign_in'
         uses: actions/upload-artifact@v4
