@@ -90,7 +90,7 @@ jobs:
 
           def clear_code_var():
               url = f"https://api.github.com/repos/{os.environ['GH_REPO']}/actions/variables/TG_LOGIN_CODE"
-              data = json.dumps({"value": ""}).encode()
+              data = json.dumps({"value": "WAITING"}).encode()
               req = urllib.request.Request(url, data=data, method="PATCH")
               req.add_header("Accept", "application/vnd.github+json")
               req.add_header("Authorization", f"Bearer {os.environ['GH_TOKEN']}")
@@ -110,7 +110,7 @@ jobs:
                   for _ in range(36):
                       await asyncio.sleep(20)
                       code = read_code_var()
-                      if code:
+                      if code and code != "WAITING":
                           break
                       print("waiting for code ...", flush=True)
                   if not code:
