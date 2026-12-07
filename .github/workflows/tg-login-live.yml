@@ -9,7 +9,6 @@ jobs:
   login:
     runs-on: ubuntu-latest
     permissions:
-      actions: write
       contents: read
     steps:
       - uses: actions/checkout@v4
@@ -74,29 +73,18 @@ jobs:
               }
 
 
-          def read_code_var():
-              url = f"https://api.github.com/repos/{os.environ['GH_REPO']}/actions/variables/TG_LOGIN_CODE"
+          def read_code_file():
+              url = f"https://api.github.com/repos/{os.environ['GH_REPO']}/contents/.login-code"
               req = urllib.request.Request(url, method="GET")
               req.add_header("Accept", "application/vnd.github+json")
-              req.add_header("Authorization", f"Bearer {os.environ['GH_TOKEN']}")
               try:
                   with urllib.request.urlopen(req, timeout=30) as r:
-                      return json.load(r)["value"].strip()
+                      data = json.load(r)
+                      return base64.b64decode(data["content"]).decode().strip()
               except urllib.error.HTTPError as e:
                   if e.code == 404:
                       return ""
                   raise
-
-
-          def clear_code_var():
-              url = f"https://api.github.com/repos/{os.environ['GH_REPO']}/actions/variables/TG_LOGIN_CODE"
-              data = json.dumps({"value": "WAITING"}).encode()
-              req = urllib.request.Request(url, data=data, method="PATCH")
-              req.add_header("Accept", "application/vnd.github+json")
-              req.add_header("Authorization", f"Bearer {os.environ['GH_TOKEN']}")
-              req.add_header("Content-Type", "application/json")
-              with urllib.request.urlopen(req, timeout=30) as r:
-                  r.read()
 
 
           async def main():
@@ -107,10 +95,10 @@ jobs:
                   sent = await client.send_code(phone)
                   print("CODE_SENT_WAITING", flush=True)
                   code = ""
-                  for _ in range(36):
-                      await asyncio.sleep(20)
-                      code = read_code_var()
-                      if code and code != "WAITING":
+                  for _ in range(60):
+                      await asyncio.sleep(10)
+                      code = read_code_file()
+                      if code:
                           break
                       print("waiting for code ...", flush=True)
                   if not code:
@@ -143,10 +131,6 @@ jobs:
                   session_string = await client.export_session_string()
               finally:
                   await client.disconnect()
-                  try:
-                      clear_code_var()
-                  except Exception:
-                      pass
               with open("session-encrypted.b64", "w") as fp:
                   json.dump(encrypt_session(session_string), fp)
               print("SESSION_SAVED_ENCRYPTED")
