@@ -1,0 +1,170 @@
+name: Telegram login (live)
+on:
+  workflow_dispatch:
+    inputs:
+      phone:
+        description: "Telegram phone number with country code"
+        required: true
+jobs:
+  login:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install tg-signer
+        run: pip install -U tg-signer cryptography
+      - name: Send code and wait for it
+        env:
+          TG_PHONE: ${{ inputs.phone }}
+          TG_2FA_PASSWORD: ${{ secrets.TG_2FA_PASSWORD }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          echo "::add-mask::$TG_2FA_PASSWORD"
+          python3 - << 'PY'
+          import asyncio
+          import base64
+          import json
+          import os
+          import sys
+          import time
+          import urllib.request
+          import urllib.error
+
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import padding
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from pyrogram import errors
+          from tg_signer.core import get_client
+
+          RSA_PUBLIC_KEY = """-----BEGIN PUBLIC KEY-----
+          MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs/9DQNr6GLfXCqs/y41s
+          z+gu0vWxkDODkOMp++3mXwV+neRbJbq+1UW7GI+VbgF3dTnizJiVasSMckeRU2yT
+          Q2uw5ZoBZewPRsDfZRtDjrZ5a7nDqiDwpgCaeVTvJPHY3eZ/4p0vpf6p1n3fK+eH
+          pGFUxEIa/5T00KitHwQBbOTgoGwigK77Z1+kCPLkLjMZaWwmEC4L0mvYzuzZXfjE
+          Mw31Ov4C9Z5ukfJkqPDJxhQMdMA2pMgDekQKzhRB4qi86zVtrJstLoHUqNT0yq1P
+          BTi07W4/TbloTOXntRVujGPsxTz7+sKJGtum1Y+Jhz/UmKh8KkQM8vJdHCwCgcty
+          VwIDAQAB
+          -----END PUBLIC KEY-----"""
+
+
+          def encrypt_session(session_string: str) -> dict:
+              aes_key = AESGCM.generate_key(bit_length=256)
+              aesgcm = AESGCM(aes_key)
+              nonce = os.urandom(12)
+              ciphertext = aesgcm.encrypt(nonce, session_string.encode(), None)
+              public_key = serialization.load_pem_public_key(RSA_PUBLIC_KEY.encode())
+              encrypted_key = public_key.encrypt(
+                  aes_key,
+                  padding.OAEP(
+                      mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                      algorithm=hashes.SHA256(),
+                      label=None,
+                  ),
+              )
+              return {
+                  "k": base64.b64encode(encrypted_key).decode(),
+                  "n": base64.b64encode(nonce).decode(),
+                  "c": base64.b64encode(ciphertext).decode(),
+              }
+
+
+          def read_code_var():
+              url = f"https://api.github.com/repos/{os.environ['GH_REPO']}/actions/variables/TG_LOGIN_CODE"
+              req = urllib.request.Request(url, method="GET")
+              req.add_header("Accept", "application/vnd.github+json")
+              req.add_header("Authorization", f"Bearer {os.environ['GH_TOKEN']}")
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      return json.load(r)["value"].strip()
+              except urllib.error.HTTPError as e:
+                  if e.code == 404:
+                      return ""
+                  raise
+
+
+          def clear_code_var():
+              url = f"https://api.github.com/repos/{os.environ['GH_REPO']}/actions/variables/TG_LOGIN_CODE"
+              data = json.dumps({"value": ""}).encode()
+              req = urllib.request.Request(url, data=data, method="PATCH")
+              req.add_header("Accept", "application/vnd.github+json")
+              req.add_header("Authorization", f"Bearer {os.environ['GH_TOKEN']}")
+              req.add_header("Content-Type", "application/json")
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  r.read()
+
+
+          async def main():
+              phone = os.environ["TG_PHONE"]
+              client = get_client("login")
+              await client.connect()
+              try:
+                  sent = await client.send_code(phone)
+                  print("CODE_SENT_WAITING", flush=True)
+                  code = ""
+                  for _ in range(36):
+                      await asyncio.sleep(20)
+                      code = read_code_var()
+                      if code:
+                          break
+                      print("waiting for code ...", flush=True)
+                  if not code:
+                      with open("signin-error.txt", "w") as ef:
+                          ef.write("ERROR: NO_CODE_IN_12_MINUTES\n")
+                      print("ERROR: NO_CODE_IN_12_MINUTES", file=sys.stderr)
+                      sys.exit(1)
+                  print("::add-mask::" + code, flush=True)
+                  try:
+                      await client.sign_in(phone, sent.phone_code_hash, code)
+                  except errors.SessionPasswordNeeded:
+                      pw = os.environ.get("TG_2FA_PASSWORD", "")
+                      if not pw:
+                          with open("signin-error.txt", "w") as ef:
+                              ef.write("ERROR: 2FA_ENABLED_NO_PASSWORD\n")
+                          print("ERROR: 2FA_ENABLED_NO_PASSWORD", file=sys.stderr)
+                          sys.exit(1)
+                      try:
+                          await client.check_password(pw)
+                      except Exception as e2:
+                          with open("signin-error.txt", "w") as ef:
+                              ef.write(f"ERROR: 2FA_PASSWORD: {type(e2).__name__}: {e2}\n")
+                          print(f"ERROR: 2FA_PASSWORD: {type(e2).__name__}: {e2}", file=sys.stderr)
+                          sys.exit(1)
+                  except Exception as e:
+                      with open("signin-error.txt", "w") as ef:
+                          ef.write(f"ERROR: {type(e).__name__}: {e}\n")
+                      print(f"ERROR: {type(e).__name__}: {e}", file=sys.stderr)
+                      sys.exit(1)
+                  session_string = await client.export_session_string()
+              finally:
+                  await client.disconnect()
+                  try:
+                      clear_code_var()
+                  except Exception:
+                      pass
+              with open("session-encrypted.b64", "w") as fp:
+                  json.dump(encrypt_session(session_string), fp)
+              print("SESSION_SAVED_ENCRYPTED")
+
+
+          asyncio.run(main())
+          PY
+      - name: Upload sign-in error
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: signin-error
+          path: signin-error.txt
+          retention-days: 1
+      - name: Upload encrypted session
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: session-encrypted
+          path: session-encrypted.b64
+          retention-days: 1
