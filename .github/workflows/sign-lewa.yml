@@ -1,0 +1,22 @@
+name: Lewa daily check-in
+on:
+  schedule:
+    - cron: "30 8 * * *"
+  workflow_dispatch:
+jobs:
+  checkin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install tg-signer
+        run: pip install -U tg-signer
+      - name: Random delay 0-10 min
+        run: sleep $((RANDOM % 601))
+      - name: Run check-in once
+        env:
+          TZ: Asia/Shanghai
+          TG_SESSION_STRING: ${{ secrets.TG_SESSION_STRING }}
+        run: tg-signer run-once lewa
