@@ -1,0 +1,22 @@
+{
+  "_version": 3,
+  "chats": [
+    {
+      "chat_id": "@lewa_user_bot",
+      "name": "lewa",
+      "actions": [
+        {
+          "action": 1,
+          "text": "/start"
+        },
+        {
+          "action": 3,
+          "text": "每日签到"
+        }
+      ]
+    }
+  ],
+  "sign_at": "16:30:00",
+  "random_seconds": 600,
+  "sign_interval": 1
+}
